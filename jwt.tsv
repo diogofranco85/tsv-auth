@@ -1,0 +1,76 @@
+import { createHmac, timingSafeEqual, signJwtData, verifyJwtData } from "tsv:crypto"
+
+export interface JwtPemKey { alg: string; pem: string }
+
+function reject(): Error { return new Error("Invalid JWT") }
+
+function decode(part: string, limit: number): Buffer {
+  if (part.length === 0 || part.length > limit) { throw reject() }
+  const bytes = Buffer.from(part, "base64url")
+  if (bytes.toString("base64url") !== part) { throw reject() }
+  return bytes
+}
+
+function data(alg: string, claims: string): string {
+  if (claims.length > 6144) { throw reject() }
+  const payload = Buffer.from(claims).toString("base64url")
+  if (payload.length === 0 || payload.length > 8192) { throw reject() }
+  return Buffer.from('{"alg":"' + alg + '","typ":"JWT"}').toString("base64url") + "." + payload
+}
+
+function pemAlg(key: JwtPemKey): string {
+  if (key.alg !== "RS256" && key.alg !== "EdDSA") { throw reject() }
+  return key.alg
+}
+
+export function signJwtHmac(claims: string, secret: Uint8Array): string {
+  if (secret.length < 32) { throw reject() }
+  const input = data("HS256", claims)
+  return input + "." + createHmac("sha256", secret).update(input).digest().toString("base64url")
+}
+
+export function signJwtPem(claims: string, key: JwtPemKey): string {
+  const alg = pemAlg(key)
+  const input = data(alg, claims)
+  return input + "." + signJwtData(alg, key.pem, input).toString("base64url")
+}
+
+function verify(token: string, alg: string, audience: string, now: number, check: (input: string, sig: Buffer) => boolean): string | null {
+  try {
+    if (token.length > 11266 || audience.length === 0 || !Number.isFinite(now)) { return null }
+    const p = token.split(".")
+    if (p.length !== 3) { return null }
+    const header = JSON.parse(decode(p[0], 1024).toString())
+    if (!(header instanceof JsonObject)) { return null }
+    const declared = header.get("alg")
+    if (typeof declared !== "string" || declared !== alg || header.has("crit") || header.has("b64")) { return null }
+    const payload = decode(p[1], 8192)
+    if (!check(p[0] + "." + p[1], decode(p[2], 2048))) { return null }
+    const claims = JSON.parse(payload.toString())
+    if (!(claims instanceof JsonObject)) { return null }
+    const exp = claims.get("exp")
+    if (typeof exp !== "number" || !Number.isFinite(exp) || now >= exp) { return null }
+    if (claims.has("nbf")) {
+      const start = claims.get("nbf")
+      if (typeof start !== "number" || !Number.isFinite(start) || now < start) { return null }
+    }
+    const aud = claims.get("aud")
+    if (aud instanceof JsonArray) {
+      for (const item of aud.items) { if (typeof item !== "string") { return null } }
+      if (!aud.items.includes(audience)) { return null }
+    } else if (typeof aud !== "string" || aud !== audience) { return null }
+    const sub = claims.get("sub")
+    if (typeof sub !== "string" || sub.length === 0) { return null }
+    return sub
+  } catch (e) { return null }
+}
+
+export function verifyJwtHmac(token: string, secret: Uint8Array, audience: string, now: number | null = null): string | null {
+  if (secret.length < 32) { return null }
+  return verify(token, "HS256", audience, now ?? Date.now() / 1000, (input: string, sig: Buffer) => sig.length === 32 && timingSafeEqual(createHmac("sha256", secret).update(input).digest(), sig))
+}
+
+export function verifyJwtPem(token: string, key: JwtPemKey, audience: string, now: number | null = null): string | null {
+  const alg = pemAlg(key)
+  return verify(token, alg, audience, now ?? Date.now() / 1000, (input: string, sig: Buffer) => verifyJwtData(alg, key.pem, input, sig))
+}

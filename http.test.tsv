@@ -1,0 +1,47 @@
+import { http, Key } from "tsv:http"
+import { test, expect } from "tsv:test"
+import { bearer, guard, subjectKey } from "./http"
+
+function request(header: string): Request {
+  const req = new Request("http://test/private")
+  if (header !== "") { req.headers.set("authorization", header) }
+  return req
+}
+
+test("only a resolved and authorized subject reaches the handler", async () => {
+  const app = http.create()
+  const key = new Key<string>("private")
+  const tokens: string[] = []
+  const visits: string[] = []
+  app.use(bearer(async (token) => {
+    tokens.push(token)
+    if (token === "offline") { throw new Error("backend unavailable") }
+    if (token === "unknown") { return null }
+    return token === "Ab+/==" ? "admin" : "guest"
+  }, key))
+  app.use(guard((subject) => subject === "admin", key))
+  app.get("/private", (ctx) => {
+    visits.push(ctx.get(key) ?? "missing")
+    return ctx.text(ctx.get(subjectKey) ?? "custom key only")
+  })
+  for (const header of ["", "Basic abc", "Bearer", "Bearer a b", "Bearer a,b", "Bearer ="]) {
+    const res = await app.handle(request(header))
+    expect(res.status).toBe(401)
+    expect(res.headers.get("www-authenticate")).toBe("Bearer")
+  }
+  expect(tokens.length).toBe(0)
+  expect((await app.handle(request("Bearer unknown"))).status).toBe(401)
+  expect((await app.handle(request("Bearer other"))).status).toBe(403)
+  expect((await app.handle(request("Bearer offline"))).status).toBe(500)
+  const res = await app.handle(request("bEaReR  Ab+/=="))
+  expect(res.status).toBe(200)
+  expect(await res.text()).toBe("custom key only")
+  expect(visits).toEqual(["admin"])
+})
+
+test("guard without authentication fails closed", async () => {
+  const app = http.create()
+  app.use(guard((subject) => true))
+  app.get("/private", (ctx) => ctx.text("private"))
+  expect((await app.handle(request("Bearer abc"))).status).toBe(401)
+})

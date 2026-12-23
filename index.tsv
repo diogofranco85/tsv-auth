@@ -1,0 +1,10 @@
+export { signJwtHmac, verifyJwtHmac, JwtPemKey, signJwtPem, verifyJwtPem } from "./jwt"
+export { SessionService, SessionStore, SessionRecord, SessionRedisReply, MemorySessionStore, TdbcSessionStore, RedisSessionStore } from "./sessions"
+export { bearer, guard, subjectKey } from "./http"
+import { hashPassword as coreHash, verifyPassword as coreVerify } from "tsv:crypto"
+
+/** Hash a password using the core Argon2id policy and a fresh salt. */
+export function hashPassword(password: string): Promise<string> { return coreHash(password) }
+
+/** Compare a password with a stored PHC hash using the core cost limits. */
+export function verifyPassword(password: string, hash: string): Promise<boolean> { return coreVerify(password, hash) }

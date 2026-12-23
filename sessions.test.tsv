@@ -1,0 +1,46 @@
+import { test, expect } from "tsv:test"
+import { TDBC } from "tsv:tdbc"
+import { createHash } from "tsv:crypto"
+import { SessionService, SessionStore, MemorySessionStore, TdbcSessionStore, RedisSessionStore, SessionRedisReply } from "./sessions"
+
+async function lifecycle(store: SessionStore): Promise<void> {
+  let now = 1000
+  const service = new SessionService(store, () => now)
+  const a = await service.create("person", 10)
+  const b = await service.create("person", 10)
+  expect(a.length).toBe(64)
+  expect(a === b).toBe(false)
+  expect(await store.get(a)).toBe(null)
+  const key = createHash("sha256").update(a).digest().toString("hex")
+  const row = await store.get(key)
+  expect(row?.expires).toBe(1010)
+  await service.revoke(b)
+  await service.revoke(b)
+  expect(await service.verify(b)).toBe(null)
+  now = 1009
+  expect(await service.verify(a)).toBe("person")
+  now = 1010
+  expect(await service.verify(a)).toBe(null)
+}
+
+test("memory sessions", async () => { await lifecycle(new MemorySessionStore()) })
+test("SQLite sessions", async () => {
+  const db = await TDBC.connect("sqlite::memory:")
+  try { const store = new TdbcSessionStore(db); await store.init(); await lifecycle(store) } finally { await db.close() }
+})
+test("Redis command contract without eviction", async () => {
+  const rows = new Map<string, string>()
+  const store = new RedisSessionStore(async (args: string[]): Promise<SessionRedisReply> => {
+    const key = args[1]
+    expect(key.startsWith("auth:session:")).toBe(true)
+    if (args[0] === "SET") {
+      expect(args[3]).toBe("PXAT"); expect(args[4]).toBe("1010")
+      rows.set(key, args[2]); return { kind: "+", text: "OK" }
+    }
+    if (args[0] === "DEL") { const existed = rows.has(key); rows.delete(key); return { kind: ":", text: existed ? "1" : "0" } }
+    expect(args[0]).toBe("GET")
+    const text = rows.get(key)
+    return text === null ? { kind: "_", text: "" } : { kind: "$", text }
+  })
+  await lifecycle(store)
+})

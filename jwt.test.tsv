@@ -1,0 +1,37 @@
+import { test, expect } from "tsv:test"
+import { signJwtHmac, signJwtPem, verifyJwtHmac, verifyJwtPem } from "./jwt"
+
+test("HS256 checks signature, audience and exact NumericDate boundaries", () => {
+  const key = Buffer.from("12345678901234567890123456789012")
+  const token = signJwtHmac('{"sub":"alice","aud":["web","api"],"nbf":10,"exp":20}', key)
+  expect(verifyJwtHmac(token, key, "api", 10)).toBe("alice")
+  expect(verifyJwtHmac(token, key, "api", 9)).toBe(null)
+  expect(verifyJwtHmac(token, key, "api", 20)).toBe(null)
+  expect(verifyJwtHmac(token, key, "other", 10)).toBe(null)
+  expect(verifyJwtHmac(token + "=", key, "api", 10)).toBe(null)
+  expect(verifyJwtHmac(token, Buffer.alloc(32), "api", 10)).toBe(null)
+  expect(verifyJwtPem(token, { alg: "RS256", pem: "" }, "api", 10)).toBe(null)
+  expect(verifyJwtHmac(signJwtHmac('{"sub":"alice","aud":"api"}', key), key, "api", 10)).toBe(null)
+})
+
+test("EdDSA signs with a private key and verifies with its public key", () => {
+  const priv = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIHL9e7wCphtB+fIPCQh9hYvaLjbLHGC1ODgMAK1Wzl+y\n-----END PRIVATE KEY-----"
+  const pub = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAF3bW6a0S7EKqN1Ti9L9lsSUjus6j+WtiM1wdEbGVSmw=\n-----END PUBLIC KEY-----"
+  const token = signJwtPem('{"sub":"alice","aud":"api","exp":20}', { alg: "EdDSA", pem: priv })
+  expect(verifyJwtPem(token, { alg: "EdDSA", pem: pub }, "api", 10)).toBe("alice")
+  expect(verifyJwtPem(token, { alg: "RS256", pem: pub }, "api", 10)).toBe(null)
+})
+
+test("RS256 verifies an independent compact JWT", () => {
+  const pub = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjTq8NeNrpEcWYfx01B69
+rbFqCRSFM7SWQYMnpsY/vu54obgcHWTztY7225tGpNSQgQNpkgcnzbDBv5jEd79y
+HsdNia5/E9JJwT7GD8VJmdo1I2oVzEhXHLIHVQlkyXUfIQTsHlQwz2joHegLcGM5
+kMhoUt0pSo0iWOqY3Q55FEsEhZESZtm+1qDFwEzRdxlBzXG1MR0VWxtBI2h7FLuf
+pX0NVYYpTd+8FttEAvDEzR1UbRiFNRli5+gzgyhMQGaGVGuDlqvxZIbEXanLGn8j
+Xf36EAx2Smd4LgCr0wHPQmoKO2Xmyge9GpYnrZi1eKgxwTyncET2FnqmSMxnprVd
+vQIDAQAB
+-----END PUBLIC KEY-----`
+  const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSIsImF1ZCI6ImFwaSIsImV4cCI6MjB9.BMHCX7J8zCveA56guwHY24srsOYb2Mwbvo4g1eowWpt_FlQ1AhDwIMLf3pjB8m9IxaFX5rjLm3dDw9yqHywdz9ASouLSyIxAim_01lXCtFKTw6sSGCtiIf7dZFJVrKq-efDHWHYkwaxy8JUXU8jPeqAr911wrkMGTNP7sSDhZow0kFKc3LehIYpii9xeUyl8m0bukhp5B2tMQwIAY9x0GZ1xzY33mgqmZt58lz1LNnjIMWDZyvgCcVywaW-RHdP1YXb_CCTEyx0I-f5p1RvF3S7wGTmdcQGsNlIkjjEndHeagcZVD-ILgZh1TBfnPplvYa69105GlFaP1GQ1OEaO6w"
+  expect(verifyJwtPem(token, { alg: "RS256", pem: pub }, "api", 10)).toBe("alice")
+})

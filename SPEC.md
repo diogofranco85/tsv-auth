@@ -1,0 +1,3 @@
+# Authentication
+
+Verify compact JWTs against an explicitly configured algorithm, key and audience. Never select trust from token input. Require an unexpired exp, enforce nbf when present, and return identity only after successful verification. Delegate signing, verification, random secrets and Argon2id to the public standard library. Opaque sessions are revocable and expire independently of backing-store eviction. HTTP middleware authenticates bearer credentials; guards authorize an authenticated identity. Test expiry boundaries, algorithm selection, store behavior and HTTP status handling. No credential logging.

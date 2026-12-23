@@ -1,0 +1,43 @@
+import { Context, Key, Middleware } from "tsv:http"
+import { Regex } from "tsv:regex"
+
+/** Request-local identity set by bearer after successful resolution. */
+export const subjectKey = new Key<string>("auth.subject")
+
+const credential = new Regex("[A-Za-z0-9._~+/-]+=*")
+
+function unauthorized(ctx: Context): Response {
+  const res = ctx.text("Unauthorized", { status: 401 })
+  res.headers.set("www-authenticate", "Bearer")
+  return res
+}
+
+/** Authenticate one Bearer credential. Return null from resolve for an invalid token;
+ * resolver errors propagate to the router without invoking downstream middleware. */
+export function bearer(resolve: (token: string) => Promise<string | null>, key: Key<string> | null = null): Middleware {
+  const slot = key ?? subjectKey
+  return async (ctx, next) => {
+    const header = ctx.req.headers.get("authorization") ?? ""
+    if (header.slice(0, 7).toLowerCase() !== "bearer ") { return unauthorized(ctx) }
+    let start = 7
+    while (header.charAt(start) === " ") { start++ }
+    const token = header.slice(start)
+    if (!credential.test(token)) { return unauthorized(ctx) }
+    const subject = await resolve(token)
+    if (subject === null || subject === "") { return unauthorized(ctx) }
+    ctx.set(slot, subject)
+    return await next()
+  }
+}
+
+/** Install after bearer with the same key. Missing identity returns 401;
+ * a rejected identity returns 403. Predicate errors propagate to the router. */
+export function guard(allow: (subject: string) => boolean, key: Key<string> | null = null): Middleware {
+  const slot = key ?? subjectKey
+  return async (ctx, next) => {
+    const subject = ctx.get(slot)
+    if (subject === null || subject === "") { return unauthorized(ctx) }
+    if (!allow(subject)) { return ctx.text("Forbidden", { status: 403 }) }
+    return await next()
+  }
+}

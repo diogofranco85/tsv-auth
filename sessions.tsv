@@ -1,0 +1,83 @@
+import { createHash, randomBytes } from "tsv:crypto"
+import { Connection } from "tsv:tdbc"
+
+/** Stored identity and exclusive expiration time in Unix milliseconds. */
+export interface SessionRecord { subject: string; expires: number }
+
+/** Persistence boundary. Keys are SHA-256 digests, never bearer tokens. */
+export interface SessionStore {
+  put(key: string, record: SessionRecord): Promise<void>
+  get(key: string): Promise<SessionRecord | null>
+  remove(key: string): Promise<void>
+}
+
+function digest(token: string): string { return createHash("sha256").update(token).digest().toString("hex") }
+
+/** Issues opaque bearer tokens; clock returns Unix milliseconds. */
+export final class SessionService {
+  private clock: () => number
+  constructor(private store: SessionStore, clock?: () => number) { this.clock = clock ?? (() => Date.now()) }
+  /** Create a session lasting ttlMs positive whole milliseconds. */
+  async create(subject: string, ttlMs: number): Promise<string> {
+    const expires = this.clock() + ttlMs
+    if (subject.length === 0 || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || !Number.isSafeInteger(expires)) { throw new Error("Invalid session subject or lifetime") }
+    const token = randomBytes(32).toString("hex")
+    await this.store.put(digest(token), { subject, expires })
+    return token
+  }
+  /** Return the subject, or null for unknown, revoked or expired tokens. */
+  async verify(token: string): Promise<string | null> {
+    if (token.length !== 64) { return null }
+    const key = digest(token)
+    const row = await this.store.get(key)
+    if (row === null) { return null }
+    if (Number.isSafeInteger(row.expires) && this.clock() < row.expires) { return row.subject }
+    await this.store.remove(key)
+    return null
+  }
+  /** Invalidate a token; repeated revocation is harmless. */
+  async revoke(token: string): Promise<void> { if (token.length === 64) { await this.store.remove(digest(token)) } }
+}
+
+/** Process-local session store. */
+export final class MemorySessionStore implements SessionStore {
+  private rows: Map<string, SessionRecord> = new Map<string, SessionRecord>()
+  async put(key: string, record: SessionRecord): Promise<void> { this.rows.set(key, record) }
+  async get(key: string): Promise<SessionRecord | null> { return this.rows.get(key) }
+  async remove(key: string): Promise<void> { this.rows.delete(key) }
+}
+
+/** SQL session store; the caller owns the connection. */
+export final class TdbcSessionStore implements SessionStore {
+  constructor(private db: Connection) {}
+  /** Create the session table if needed before first use. */
+  async init(): Promise<void> { await this.db.exec("CREATE TABLE IF NOT EXISTS auth_sessions (digest VARCHAR(64) PRIMARY KEY, subject TEXT NOT NULL, expires BIGINT NOT NULL)") }
+  async put(key: string, record: SessionRecord): Promise<void> { await this.db.exec("INSERT INTO auth_sessions (digest,subject,expires) VALUES (?,?,?)", [key, record.subject, record.expires]) }
+  async get(key: string): Promise<SessionRecord | null> {
+    const rows = await this.db.query<SessionRecord>("SELECT subject,expires FROM auth_sessions WHERE digest=?", [key])
+    return rows.length > 0 ? rows[0] : null
+  }
+  async remove(key: string): Promise<void> { await this.db.exec("DELETE FROM auth_sessions WHERE digest=?", [key]) }
+}
+
+/** Scalar fields used from a tsv-redis RESP3 reply. */
+export interface SessionRedisReply { kind: string; text: string }
+
+/** Redis store. Inject a callback forwarding args to RedisClient.command. */
+export final class RedisSessionStore implements SessionStore {
+  constructor(private command: (args: string[]) => Promise<SessionRedisReply>, private prefix: string = "auth:session:") {}
+  async put(key: string, record: SessionRecord): Promise<void> {
+    const r = await this.command(["SET", this.prefix + key, JSON.stringify(record), "PXAT", String(record.expires)])
+    if (r.kind !== "+" || r.text !== "OK") { throw new Error("Expected Redis SET acknowledgement") }
+  }
+  async get(key: string): Promise<SessionRecord | null> {
+    const r = await this.command(["GET", this.prefix + key])
+    if (r.kind === "_") { return null }
+    if (r.kind !== "$") { throw new Error("Expected Redis bulk string") }
+    return JSON.parse<SessionRecord>(r.text)
+  }
+  async remove(key: string): Promise<void> {
+    const r = await this.command(["DEL", this.prefix + key])
+    if (r.kind !== ":" || (r.text !== "0" && r.text !== "1")) { throw new Error("Expected Redis DEL count") }
+  }
+}
