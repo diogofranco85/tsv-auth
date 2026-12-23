@@ -1,6 +1,6 @@
 {
   "name": "diogofranco85/tsv-auth",
   "version": "0.1.0",
-  "repository": "ghcr.io/diogofranco85/tsv-auth",
+  "repository": "github.com/diogofranco85/tsv-auth",
   "tsv": { "outDir": "./dist", "dependencies": {} }
 }
